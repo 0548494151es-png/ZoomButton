@@ -1,0 +1,19 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.zoombutton'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.zoombutton'
+        minSdk 26
+        targetSdk 34
+        versionCode (project.findProperty('vc') ?: '1').toInteger()
+        versionName "1." + (project.findProperty('vc') ?: '1')
+    }
+    signingConfigs {
+        main { storeFile file('../zoom.keystore'); storePassword 'zoom123'; keyAlias 'zoom'; keyPassword 'zoom123' }
+    }
+    buildTypes { release { signingConfig signingConfigs.main; minifyEnabled false } }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'androidx.core:core:1.12.0' }

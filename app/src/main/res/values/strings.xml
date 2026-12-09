@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">כפתור זום</string>
+    <string name="service_desc">מציג כפתורי הגדלה והקטנה צפים מעל כל אפליקציה</string>
+</resources>
