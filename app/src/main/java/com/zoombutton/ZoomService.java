@@ -112,7 +112,7 @@ public class ZoomService extends AccessibilityService {
 
     private void applyStyle() {
         if (bubble == null) return;
-        float sc = prefs.getFloat("scale", 1.4f);
+        float sc = prefs.getFloat("scale2", 0.7f);
         blp.width = dp((int) (36 * sc)); blp.height = blp.width;
         bubble.setTextSize(Math.min(34f, 15f * sc));
         boolean lens = "lens".equals(prefs.getString("mode", "lens"));
@@ -122,6 +122,7 @@ public class ZoomService extends AccessibilityService {
         g.setShape(GradientDrawable.OVAL);
         g.setColor(active ? 0xCC1B8F4A : 0x99000000);
         bubble.setBackground(g);
+        bubble.setAlpha(active ? 0.9f : 0.35f);
         if (bubble.isAttachedToWindow()) wm.updateViewLayout(bubble, blp);
     }
 

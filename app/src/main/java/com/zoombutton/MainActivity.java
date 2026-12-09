@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
         rg.setOnCheckedChangeListener((g, id) -> sp.edit().putString("mode", id == 2 ? "zoom" : "lens").apply());
         l.addView(rg);
 
-        slider(l, "גודל הכפתור", "scale", 1.0f, 0.1f, 20, 1.4f, 100);
+        slider(l, "גודל הכפתור", "scale2", 0.4f, 0.1f, 26, 0.7f, 100);
         slider(l, "גובה העדשה (באחוזי מסך)", "lensH", 15f, 1f, 25, 24f, 1);
 
         Button acc = new Button(this);
