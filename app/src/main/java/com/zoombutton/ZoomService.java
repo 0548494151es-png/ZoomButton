@@ -2,48 +2,47 @@ package com.zoombutton;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityService.MagnificationController;
-import android.content.pm.ActivityInfo;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.view.*;
 import android.view.accessibility.AccessibilityEvent;
-import android.widget.*;
+import android.widget.TextView;
+import android.widget.Toast;
 
 public class ZoomService extends AccessibilityService {
     private WindowManager wm;
-    private LinearLayout panel;
-    private WindowManager.LayoutParams plp;
-    private View pinchView, rotView;
-    private TextView bubble, resetB, rotB;
-    private int rotMode = 0;
+    private TextView bubble;
+    private WindowManager.LayoutParams blp;
+    private View pinchView;
     private boolean pinchOn = false;
     private ScaleGestureDetector sgd;
     private float lastX, lastY;
     private int lastCount = 0;
+    private SharedPreferences prefs;
+    private SharedPreferences.OnSharedPreferenceChangeListener prefL;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private boolean longFired = false;
+    private final Runnable longRun = new Runnable() {
+        @Override public void run() {
+            longFired = true;
+            getMagnificationController().reset(true);
+            bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+    };
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
     @Override public void onInterrupt() {}
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
-    private TextView circle(String t, int size, int color) {
-        TextView b = new TextView(this);
-        b.setText(t); b.setTextColor(0xFFFFFFFF); b.setTextSize(15);
-        b.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(size), dp(size));
-        p.setMargins(dp(2), 0, dp(2), 0);
-        b.setLayoutParams(p);
-        paint(b, color);
-        return b;
-    }
-    private void paint(TextView b, int color) {
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL); g.setColor(color);
-        b.setBackground(g);
-    }
-
     @Override protected void onServiceConnected() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        prefs = getSharedPreferences("zb", MODE_PRIVATE);
 
         sgd = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector d) {
@@ -56,48 +55,88 @@ public class ZoomService extends AccessibilityService {
             }
         });
 
-        panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.HORIZONTAL);
-        panel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        bubble = circle("🔍", 36, 0x88000000);
-        resetB = circle("⟲", 32, 0xAA000000);
-        rotB = circle("A", 32, 0xAA000000);
-        resetB.setVisibility(View.GONE);
-        rotB.setVisibility(View.GONE);
-        panel.addView(bubble); panel.addView(resetB); panel.addView(rotB);
+        bubble = new TextView(this);
+        bubble.setText("🔍");
+        bubble.setTextColor(0xFFFFFFFF);
+        bubble.setGravity(Gravity.CENTER);
 
-        resetB.setOnClickListener(v -> getMagnificationController().reset(true));
-        rotB.setOnClickListener(v -> rotate());
-
-        plp = new WindowManager.LayoutParams(
+        blp = new WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-        plp.gravity = Gravity.TOP | Gravity.START;
-        plp.x = dp(4); plp.y = dp(200);
+        blp.gravity = Gravity.TOP | Gravity.START;
+        blp.x = dp(4); blp.y = dp(200);
 
-        // לחיצה על הבועה = הפעלה/כיבוי מצב צביטה, גרירה = הזזת הבועה
+        // לחיצה = הפעלה/כיבוי, לחיצה ארוכה = איפוס זום, גרירה = הזזת הבועה
         bubble.setOnTouchListener(new View.OnTouchListener() {
             float sx, sy; int ox, oy; boolean moved;
             @Override public boolean onTouch(View v, MotionEvent ev) {
                 switch (ev.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        sx = ev.getRawX(); sy = ev.getRawY(); ox = plp.x; oy = plp.y; moved = false; return true;
+                        sx = ev.getRawX(); sy = ev.getRawY(); ox = blp.x; oy = blp.y;
+                        moved = false; longFired = false;
+                        h.postDelayed(longRun, 700);
+                        return true;
                     case MotionEvent.ACTION_MOVE:
-                        if (Math.abs(ev.getRawX() - sx) > dp(8) || Math.abs(ev.getRawY() - sy) > dp(8)) moved = true;
+                        if (Math.abs(ev.getRawX() - sx) > dp(8) || Math.abs(ev.getRawY() - sy) > dp(8)) {
+                            moved = true; h.removeCallbacks(longRun);
+                        }
                         if (moved) {
-                            plp.x = ox + (int) (ev.getRawX() - sx); plp.y = oy + (int) (ev.getRawY() - sy);
-                            wm.updateViewLayout(panel, plp);
+                            blp.x = ox + (int) (ev.getRawX() - sx); blp.y = oy + (int) (ev.getRawY() - sy);
+                            wm.updateViewLayout(bubble, blp);
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (!moved) setPinch(!pinchOn);
+                        h.removeCallbacks(longRun);
+                        if (!moved && !longFired) h.post(() -> tap());
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        h.removeCallbacks(longRun);
                         return true;
                 }
                 return false;
             }
         });
-        wm.addView(panel, plp);
+
+        applyStyle();
+        wm.addView(bubble, blp);
+
+        prefL = (sp, k) -> {
+            boolean lens = "lens".equals(prefs.getString("mode", "lens"));
+            if (lens && pinchOn) setPinch(false);
+            applyStyle();
+        };
+        prefs.registerOnSharedPreferenceChangeListener(prefL);
+        LensService.onChange = () -> applyStyle();
+    }
+
+    private void applyStyle() {
+        if (bubble == null) return;
+        float sc = prefs.getFloat("scale", 1.4f);
+        blp.width = dp((int) (36 * sc)); blp.height = blp.width;
+        bubble.setTextSize(Math.min(34f, 15f * sc));
+        boolean lens = "lens".equals(prefs.getString("mode", "lens"));
+        if (!lens && LensService.running) stopService(new Intent(this, LensService.class));
+        boolean active = lens ? LensService.shown : pinchOn;
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(active ? 0xCC1B8F4A : 0x99000000);
+        bubble.setBackground(g);
+        if (bubble.isAttachedToWindow()) wm.updateViewLayout(bubble, blp);
+    }
+
+    private void tap() {
+        boolean lens = "lens".equals(prefs.getString("mode", "lens"));
+        if (!lens) { setPinch(!pinchOn); return; }
+        if (pinchOn) setPinch(false);
+        if (LensService.running) {
+            startService(new Intent(this, LensService.class).setAction("TOGGLE"));
+        } else if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "צריך לאשר 'הצגה מעל אפליקציות אחרות' באפליקציית כפתור זום", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } else {
+            startActivity(new Intent(this, LensLaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
     }
 
     private void setPinch(boolean on) {
@@ -111,17 +150,13 @@ public class ZoomService extends AccessibilityService {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
             wm.addView(pinchView, lp);
-            // להחזיר את הבועה מעל שכבת הצביטה
-            wm.removeView(panel);
-            wm.addView(panel, plp);
+            wm.removeView(bubble);
+            wm.addView(bubble, blp);
         } else if (pinchView != null) {
             wm.removeView(pinchView);
             pinchView = null;
         }
-        paint(bubble, on ? 0xCC1B8F4A : 0x88000000);
-        resetB.setVisibility(on ? View.VISIBLE : View.GONE);
-        rotB.setVisibility(on ? View.VISIBLE : View.GONE);
-        wm.updateViewLayout(panel, plp);
+        applyStyle();
     }
 
     private boolean handleTouch(MotionEvent e) {
@@ -145,25 +180,13 @@ public class ZoomService extends AccessibilityService {
         return true;
     }
 
-    private void rotate() {
-        rotMode = (rotMode + 1) % 3;
-        if (rotView != null) { wm.removeView(rotView); rotView = null; }
-        rotB.setText(rotMode == 0 ? "A" : rotMode == 1 ? "▯" : "▭");
-        if (rotMode == 0) return;
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(1, 1,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT);
-        lp.screenOrientation = rotMode == 1
-            ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
-        rotView = new View(this);
-        wm.addView(rotView, lp);
-    }
-
-    @Override public boolean onUnbind(android.content.Intent i) {
+    @Override public boolean onUnbind(Intent i) {
+        LensService.onChange = null;
+        if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(prefL);
+        h.removeCallbacks(longRun);
         if (pinchView != null) { wm.removeView(pinchView); pinchView = null; }
-        if (rotView != null) { wm.removeView(rotView); rotView = null; }
-        if (panel != null) { wm.removeView(panel); panel = null; }
+        if (bubble != null) { wm.removeView(bubble); bubble = null; }
+        if (LensService.running) stopService(new Intent(this, LensService.class));
         return super.onUnbind(i);
     }
 }

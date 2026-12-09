@@ -2,6 +2,7 @@ package com.zoombutton;
 
 import android.app.*;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.*;
@@ -15,16 +16,20 @@ import android.media.projection.MediaProjectionManager;
 import android.os.*;
 import android.util.DisplayMetrics;
 import android.view.*;
-import android.widget.*;
+import android.widget.FrameLayout;
 import java.nio.ByteBuffer;
 
 public class LensService extends Service {
+    public static volatile boolean running, shown;
+    public static Runnable onChange;
+
     private MediaProjection projection;
     private VirtualDisplay vd;
     private ImageReader reader;
     private HandlerThread ht;
     private Handler bg, ui;
     private WindowManager wm;
+    private SharedPreferences prefs;
     private volatile Bitmap bmp;
     private volatile boolean pending, stopping;
     private int sw, sh, dpi, panelH, fx, fy, fw, fh;
@@ -38,19 +43,28 @@ public class LensService extends Service {
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
+    private void fire() { Runnable r = onChange; if (r != null) r.run(); }
+
     @Override public int onStartCommand(Intent in, int flags, int id) {
+        if (in != null && "TOGGLE".equals(in.getAction())) {
+            if (panel != null) { if (shown) hide(); else show(); }
+            return START_NOT_STICKY;
+        }
         if (in == null || panel != null) return START_NOT_STICKY;
+
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("lens", "עדשה", NotificationManager.IMPORTANCE_LOW));
         Notification n = new Notification.Builder(this, "lens")
-            .setContentTitle("עדשת הגדלה פעילה")
-            .setContentText("לחץ לפתיחת האפליקציה ולכיבוי העדשה")
+            .setContentTitle("עדשת הגדלה מוכנה")
+            .setContentText("לחץ לפתיחת האפליקציה ולכיבוי מלא")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
             .build();
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         else startForeground(1, n);
 
+        prefs = getSharedPreferences("zb", MODE_PRIVATE);
+        zoom = prefs.getFloat("lensZoom", 2.5f);
         ui = new Handler(Looper.getMainLooper());
         ht = new HandlerThread("lens"); ht.start(); bg = new Handler(ht.getLooper());
         MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
@@ -63,6 +77,8 @@ public class LensService extends Service {
         measure();
         startCapture();
         buildUi();
+        running = true;
+        show();
         return START_NOT_STICKY;
     }
 
@@ -70,7 +86,7 @@ public class LensService extends Service {
         DisplayMetrics dm = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(dm);
         sw = dm.widthPixels; sh = dm.heightPixels; dpi = dm.densityDpi;
-        panelH = (int) (sh * 0.26f);
+        panelH = (int) (sh * prefs.getFloat("lensH", 24f) / 100f);
     }
 
     private void startCapture() {
@@ -98,13 +114,13 @@ public class LensService extends Service {
         }, bg);
         vd = projection.createVirtualDisplay("lens", sw, sh, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+        if (!shown) vd.setSurface(null);
     }
 
     private void buildUi() {
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
 
-        // מסגרת אדומה דקה שמסמנת את האזור המוגדל (לא נוגעת במגע)
         frame = new View(this);
         GradientDrawable g = new GradientDrawable();
         g.setStroke(dp(2), 0xFFFF3B30); g.setColor(0x00000000);
@@ -117,34 +133,31 @@ public class LensService extends Service {
         panel.setBackgroundColor(0xFF000000);
         lensView = new LensView();
         panel.addView(lensView, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout bar = new LinearLayout(this);
-        bar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        bar.addView(ctl("−", v -> { zoom = Math.max(1.5f, zoom - 0.5f); layoutAll(); }));
-        bar.addView(ctl("+", v -> { zoom = Math.min(6f, zoom + 0.5f); layoutAll(); }));
-        bar.addView(ctl("✕", v -> stopSelf()));
-        panel.addView(bar, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
         panelLp = new WindowManager.LayoutParams(sw, panelH, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags, PixelFormat.TRANSLUCENT);
         panelLp.gravity = Gravity.TOP | Gravity.START;
 
         fw = (int) (sw / zoom); fh = (int) (panelH / zoom);
         fx = (sw - fw) / 2; fy = sh / 2;
+    }
+
+    private void show() {
+        if (shown) return;
+        measure();
         computeFrame();
         wm.addView(frame, frameLp);
         wm.addView(panel, panelLp);
+        if (vd != null) vd.setSurface(reader.getSurface());
+        shown = true;
+        fire();
     }
 
-    private TextView ctl(String t, View.OnClickListener l) {
-        TextView b = new TextView(this);
-        b.setText(t); b.setTextColor(0xFFFFFFFF); b.setTextSize(16); b.setGravity(Gravity.CENTER);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL); g.setColor(0xCC333333);
-        b.setBackground(g);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(34), dp(34));
-        p.setMargins(dp(3), dp(3), dp(3), dp(3));
-        b.setLayoutParams(p);
-        b.setOnClickListener(l);
-        return b;
+    private void hide() {
+        try { wm.removeView(frame); } catch (Exception ignored) {}
+        try { wm.removeView(panel); } catch (Exception ignored) {}
+        if (vd != null) vd.setSurface(null);
+        shown = false;
+        fire();
     }
 
     private void computeFrame() {
@@ -179,6 +192,18 @@ public class LensService extends Service {
     private class LensView extends View {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private float lx, ly;
+        private final ScaleGestureDetector sgd = new ScaleGestureDetector(LensService.this,
+            new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector d) {
+                    int cx = fx + fw / 2, cy = fy + fh / 2;
+                    zoom = Math.max(1.5f, Math.min(6f, zoom * d.getScaleFactor()));
+                    fx = cx - (int) (sw / zoom) / 2;
+                    fy = cy - (int) (panelH / zoom) / 2;
+                    layoutAll();
+                    return true;
+                }
+            });
+
         LensView() { super(LensService.this); }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -189,15 +214,21 @@ public class LensService extends Service {
             canvas.drawBitmap(b, src, new Rect(0, 0, getWidth(), getHeight()), paint);
         }
 
-        // גרירה בעדשה מזיזה את אזור ההגדלה, כמו גלילה של התוכן
+        // צביטה בעדשה = שינוי רמת הגדלה, גרירה באצבע אחת = הזזת האזור
         @Override public boolean onTouchEvent(MotionEvent e) {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: lx = e.getX(); ly = e.getY(); return true;
-                case MotionEvent.ACTION_MOVE:
-                    fx -= (int) ((e.getX() - lx) / zoom); fy -= (int) ((e.getY() - ly) / zoom);
-                    lx = e.getX(); ly = e.getY();
-                    layoutAll();
-                    return true;
+            sgd.onTouchEvent(e);
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                lx = e.getX(0); ly = e.getY(0);
+            } else if (a == MotionEvent.ACTION_POINTER_UP) {
+                int i = e.getActionIndex() == 0 ? 1 : 0;
+                lx = e.getX(i); ly = e.getY(i);
+            } else if (a == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1 && !sgd.isInProgress()) {
+                fx -= (int) ((e.getX() - lx) / zoom); fy -= (int) ((e.getY() - ly) / zoom);
+                lx = e.getX(); ly = e.getY();
+                layoutAll();
+            } else if (a == MotionEvent.ACTION_UP) {
+                prefs.edit().putFloat("lensZoom", zoom).apply();
             }
             return true;
         }
@@ -205,12 +236,15 @@ public class LensService extends Service {
 
     @Override public void onDestroy() {
         stopping = true;
-        try { if (frame != null) wm.removeView(frame); } catch (Exception ignored) {}
-        try { if (panel != null) wm.removeView(panel); } catch (Exception ignored) {}
+        running = false;
+        try { if (frame != null && frame.isAttachedToWindow()) wm.removeView(frame); } catch (Exception ignored) {}
+        try { if (panel != null && panel.isAttachedToWindow()) wm.removeView(panel); } catch (Exception ignored) {}
+        shown = false;
         if (vd != null) vd.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         if (ht != null) ht.quitSafely();
+        fire();
         super.onDestroy();
     }
 }
